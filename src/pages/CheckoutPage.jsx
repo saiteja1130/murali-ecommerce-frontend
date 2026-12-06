@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Lock,
@@ -17,9 +17,13 @@ import {
   Check,
   Smartphone,
   QrCode,
-  Banknote
+  Banknote,
+  Plus,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../context/AuthContext';
 import api from '../context/api';
 
 export const CheckoutPage = ({
@@ -32,6 +36,15 @@ export const CheckoutPage = ({
   currentUser
 }) => {
   const navigate = useNavigate();
+  const {
+    token,
+    addresses,
+    fetchAddresses,
+    addAddress,
+    updateAddress,
+    deleteAddress,
+    setDefaultAddress,
+  } = useAuth();
   const {
     freeShippingThreshold,
     shippingFee,
@@ -49,6 +62,14 @@ export const CheckoutPage = ({
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [saveInfo, setSaveInfo] = useState(true);
   const [newsletter, setNewsletter] = useState(false);
+
+  // Saved Addresses & Mode State
+  const [selectedAddressId, setSelectedAddressId] = useState(null);
+  const [addressFormMode, setAddressFormMode] = useState(addresses.length > 0 ? 'saved' : 'new');
+  const [editingAddressId, setEditingAddressId] = useState(null);
+  const [addressType, setAddressType] = useState('home');
+  const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const userExplicitlyNewRef = useRef(false);
 
   // Direct manual shipping address state for each order
   const [shippingAddress, setShippingAddress] = useState({
@@ -74,6 +95,50 @@ export const CheckoutPage = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState(null);
+
+  // Fetch saved addresses on mount when token is present
+  useEffect(() => {
+    if (token) {
+      fetchAddresses();
+    }
+  }, [token, fetchAddresses]);
+
+  // Auto-select default or first saved address when addresses load/update
+  useEffect(() => {
+    if (addresses.length === 0) {
+      setSelectedAddressId(null);
+      setAddressFormMode('new');
+      return;
+    }
+
+    const selectedStillExists =
+      selectedAddressId && addresses.some((a) => (a.id || a._id) === selectedAddressId);
+
+    if ((!selectedAddressId || !selectedStillExists) && addressFormMode !== 'edit') {
+      const defaultAddr = addresses.find((a) => a.isDefault) || addresses[0];
+      const defaultId = defaultAddr.id || defaultAddr._id;
+      setSelectedAddressId(defaultId);
+
+      const nameParts = (defaultAddr.fullName || defaultAddr.name || '').trim().split(' ');
+      setShippingAddress({
+        firstName: nameParts[0] || currentUser?.name?.split(' ')[0] || '',
+        lastName: nameParts.slice(1).join(' ') || currentUser?.name?.split(' ').slice(1).join(' ') || '',
+        street: defaultAddr.street || '',
+        apartment: defaultAddr.apartment || '',
+        city: defaultAddr.city || '',
+        state: defaultAddr.state || '',
+        postalCode: defaultAddr.postalCode || '',
+        country: defaultAddr.country || 'India',
+      });
+      setAddressType(defaultAddr.addressType || 'home');
+      if (!phone && defaultAddr.phone) {
+        setPhone(defaultAddr.phone);
+      }
+      if (!userExplicitlyNewRef.current) {
+        setAddressFormMode('saved');
+      }
+    }
+  }, [addresses, selectedAddressId, addressFormMode, currentUser, phone]);
 
   // Sync profile details if available
   useEffect(() => {
@@ -155,6 +220,136 @@ export const CheckoutPage = ({
     }
   };
 
+  // Saved Address Handlers
+  const syncFormFromAddress = (addr) => {
+    if (!addr) return;
+    const nameParts = (addr.fullName || addr.name || '').trim().split(' ');
+    setShippingAddress({
+      firstName: nameParts[0] || currentUser?.name?.split(' ')[0] || '',
+      lastName: nameParts.slice(1).join(' ') || currentUser?.name?.split(' ').slice(1).join(' ') || '',
+      street: addr.street || '',
+      apartment: addr.apartment || '',
+      city: addr.city || '',
+      state: addr.state || '',
+      postalCode: addr.postalCode || '',
+      country: addr.country || 'India',
+    });
+    setAddressType(addr.addressType || 'home');
+  };
+
+  const handleSelectSavedAddress = (addr) => {
+    const addrId = addr.id || addr._id;
+    userExplicitlyNewRef.current = false;
+    setSelectedAddressId(addrId);
+    syncFormFromAddress(addr);
+    if (!phone && addr.phone) {
+      setPhone(addr.phone);
+    }
+  };
+
+  const handleSwitchToNewAddress = () => {
+    userExplicitlyNewRef.current = true;
+    setEditingAddressId(null);
+    setAddressFormMode('new');
+    setAddressType('home');
+    setShippingAddress({
+      firstName: currentUser?.name?.split(' ')[0] || '',
+      lastName: currentUser?.name?.split(' ').slice(1).join(' ') || '',
+      street: '',
+      apartment: '',
+      city: '',
+      state: '',
+      postalCode: '',
+      country: 'India',
+    });
+  };
+
+  const handleStartEditAddress = (e, addr) => {
+    e.stopPropagation();
+    const addrId = addr.id || addr._id;
+    setEditingAddressId(addrId);
+    setAddressFormMode('edit');
+    syncFormFromAddress(addr);
+    if (addr.phone) {
+      setPhone(addr.phone);
+    }
+  };
+
+  const handleCancelAddressForm = () => {
+    userExplicitlyNewRef.current = false;
+    setEditingAddressId(null);
+    if (addresses.length > 0) {
+      setAddressFormMode('saved');
+      const currentSelected =
+        addresses.find((a) => (a.id || a._id) === selectedAddressId) ||
+        addresses.find((a) => a.isDefault) ||
+        addresses[0];
+      if (currentSelected) {
+        setSelectedAddressId(currentSelected.id || currentSelected._id);
+        syncFormFromAddress(currentSelected);
+      }
+    } else {
+      setAddressFormMode('new');
+    }
+  };
+
+  const handleSaveEditedAddress = async () => {
+    if (!shippingAddress.firstName.trim() || !shippingAddress.street.trim() || !shippingAddress.city.trim() || !shippingAddress.state.trim() || !shippingAddress.postalCode.trim()) {
+      setErrorMessage('Please complete all required address fields (Name, Street, City, State, and Postal Code).');
+      return;
+    }
+
+    setErrorMessage('');
+    setIsSavingAddress(true);
+    try {
+      const targetAddr = addresses.find((a) => (a.id || a._id) === editingAddressId);
+      await updateAddress({
+        id: editingAddressId,
+        _id: editingAddressId,
+        fullName: `${shippingAddress.firstName} ${shippingAddress.lastName}`.trim() || currentUser?.name || 'Customer',
+        phone: phone || targetAddr?.phone || currentUser?.phone || '',
+        street: shippingAddress.street.trim(),
+        apartment: shippingAddress.apartment?.trim() || '',
+        city: shippingAddress.city.trim(),
+        state: shippingAddress.state.trim(),
+        postalCode: shippingAddress.postalCode.trim(),
+        country: shippingAddress.country || 'India',
+        addressType: addressType || 'home',
+        isDefault: Boolean(targetAddr?.isDefault),
+      });
+      userExplicitlyNewRef.current = false;
+      setSelectedAddressId(editingAddressId);
+      setEditingAddressId(null);
+      setAddressFormMode('saved');
+    } catch (err) {
+      setErrorMessage(err.response?.data?.message || err.message || 'Failed to update address. Please try again.');
+    } finally {
+      setIsSavingAddress(false);
+    }
+  };
+
+  const handleDeleteAddress = async (e, addrId) => {
+    e.stopPropagation();
+    if (!window.confirm('Are you sure you want to delete this saved address?')) return;
+    try {
+      await deleteAddress(addrId);
+      if (selectedAddressId === addrId) {
+        setSelectedAddressId(null);
+      }
+    } catch (err) {
+      setErrorMessage(err.response?.data?.message || err.message || 'Failed to delete address.');
+    }
+  };
+
+  const handleSetDefaultAddress = async (e, addrId) => {
+    e.stopPropagation();
+    try {
+      await setDefaultAddress(addrId);
+    } catch (err) {
+      setErrorMessage(err.response?.data?.message || err.message || 'Failed to set default address.');
+    }
+  };
+
   const handleCompleteOrder = async (e) => {
     e.preventDefault();
     setErrorMessage('');
@@ -163,9 +358,91 @@ export const CheckoutPage = ({
       alert('Some items in your cart are currently out of stock. Please return to the bag and remove unavailable items before placing an order.');
       return;
     }
-    if (!shippingAddress.street || !shippingAddress.city || !shippingAddress.postalCode) {
-      alert('Please provide a complete shipping address.');
-      return;
+
+    let resolvedShippingAddress = null;
+
+    if (addresses.length > 0 && addressFormMode === 'saved') {
+      const selectedAddr = addresses.find((a) => (a.id || a._id) === selectedAddressId);
+      if (!selectedAddr) {
+        setErrorMessage('Please select a delivery address.');
+        return;
+      }
+      resolvedShippingAddress = {
+        fullName: selectedAddr.fullName || selectedAddr.name || currentUser?.name || 'Customer',
+        phone: phone || selectedAddr.phone || currentUser?.phone || '',
+        street: selectedAddr.apartment
+          ? `${selectedAddr.street}, ${selectedAddr.apartment}`
+          : selectedAddr.street,
+        apartment: selectedAddr.apartment || '',
+        city: selectedAddr.city,
+        state: selectedAddr.state || '',
+        postalCode: selectedAddr.postalCode,
+        country: selectedAddr.country || 'India',
+        addressType: selectedAddr.addressType || 'home',
+      };
+    } else {
+      if (!shippingAddress.street?.trim() || !shippingAddress.city?.trim() || !shippingAddress.state?.trim() || !shippingAddress.postalCode?.trim()) {
+        alert('Please provide a complete shipping address including street, city, state, and postal code.');
+        return;
+      }
+
+      const formattedFullName = `${shippingAddress.firstName} ${shippingAddress.lastName}`.trim() || currentUser?.name || 'Customer';
+      const resolvedPhone = phone || currentUser?.phone || '';
+
+      resolvedShippingAddress = {
+        fullName: formattedFullName,
+        phone: resolvedPhone,
+        street: shippingAddress.apartment
+          ? `${shippingAddress.street.trim()}, ${shippingAddress.apartment.trim()}`
+          : shippingAddress.street.trim(),
+        apartment: shippingAddress.apartment?.trim() || '',
+        city: shippingAddress.city.trim(),
+        state: shippingAddress.state.trim(),
+        postalCode: shippingAddress.postalCode.trim(),
+        country: shippingAddress.country || 'India',
+        addressType: addressType || 'home',
+      };
+
+      // Auto-save new address if requested and authenticated (non-blocking)
+      if (addressFormMode === 'new' && saveInfo && token) {
+        const normalizedStreet = resolvedShippingAddress.street.trim().toLowerCase();
+        const normalizedPostal = resolvedShippingAddress.postalCode.trim().toLowerCase();
+        const normalizedPhone = resolvedPhone.replace(/\s+/g, '').trim();
+
+        const existingMatch = addresses.find((a) => {
+          const aStreet = (a.apartment ? `${a.street}, ${a.apartment}` : a.street || '').trim().toLowerCase();
+          const aPostal = (a.postalCode || '').trim().toLowerCase();
+          const aPhone = (a.phone || '').replace(/\s+/g, '').trim();
+          return aStreet === normalizedStreet && aPostal === normalizedPostal && aPhone === normalizedPhone;
+        });
+
+        if (existingMatch) {
+          setSelectedAddressId(existingMatch.id || existingMatch._id);
+        } else {
+          try {
+            const savedList = await addAddress({
+              fullName: formattedFullName,
+              phone: resolvedPhone,
+              street: shippingAddress.street.trim(),
+              apartment: shippingAddress.apartment?.trim() || '',
+              city: shippingAddress.city.trim(),
+              state: shippingAddress.state.trim(),
+              postalCode: shippingAddress.postalCode.trim(),
+              country: shippingAddress.country || 'India',
+              addressType: addressType || 'home',
+              isDefault: addresses.length === 0,
+            });
+            if (Array.isArray(savedList) && savedList.length > 0) {
+              const newest = savedList[savedList.length - 1];
+              if (newest?.id || newest?._id) {
+                setSelectedAddressId(newest.id || newest._id);
+              }
+            }
+          } catch (saveErr) {
+            console.warn('Non-blocking: Failed to save address during checkout:', saveErr);
+          }
+        }
+      }
     }
 
     setIsProcessing(true);
@@ -197,19 +474,7 @@ export const CheckoutPage = ({
           image: finalItemImage,
         };
       }),
-      shippingAddress: {
-        fullName: `${shippingAddress.firstName} ${shippingAddress.lastName}`.trim() || currentUser?.name || 'Customer',
-        phone: phone || currentUser?.phone || '',
-        street: shippingAddress.apartment
-          ? `${shippingAddress.street}, ${shippingAddress.apartment}`
-          : shippingAddress.street,
-        apartment: shippingAddress.apartment || '',
-        city: shippingAddress.city,
-        state: shippingAddress.state || '',
-        postalCode: shippingAddress.postalCode,
-        country: shippingAddress.country || 'India',
-        addressType: 'home'
-      },
+      shippingAddress: resolvedShippingAddress,
       promoCode: activePromoCode || '',
     };
 
@@ -260,9 +525,9 @@ export const CheckoutPage = ({
         callback_url: isMobile ? `${backendUrl}/api/orders/razorpay-callback` : undefined,
         redirect: isMobile ? true : undefined,
         prefill: {
-          name: `${shippingAddress.firstName} ${shippingAddress.lastName}`.trim() || currentUser?.name || '',
+          name: resolvedShippingAddress.fullName || currentUser?.name || '',
           email: email || currentUser?.email || '',
-          contact: phone || currentUser?.phone || '',
+          contact: resolvedShippingAddress.phone || phone || currentUser?.phone || '',
         },
         theme: {
           color: '#C69E58',
@@ -726,123 +991,320 @@ export const CheckoutPage = ({
 
             {/* Step 2: Shipping Address & Residence */}
             <div className="bg-white p-6 sm:p-8 rounded-[4px] border border-[#E8E3DE] shadow-2xs space-y-5">
-              <div className="border-b border-[#E8E3DE] pb-3 flex items-center justify-between">
+              <div className="border-b border-[#E8E3DE] pb-3 flex items-center justify-between gap-3">
                 <h2 className="font-serif text-lg font-bold text-[#1A1A1A] flex items-center gap-2">
                   <span className="w-6 h-6 rounded-full bg-[#1A1A1A] text-white text-xs flex items-center justify-center font-mono">
                     2
                   </span>
                   <span>Shipping Address</span>
                 </h2>
-
+                {addresses.length > 0 && (addressFormMode === 'new' || addressFormMode === 'edit') && (
+                  <button
+                    type="button"
+                    onClick={handleCancelAddressForm}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B6B6B] hover:text-[#1A1A1A] transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>{addressFormMode === 'edit' ? 'Cancel' : 'Back to Saved Addresses'}</span>
+                  </button>
+                )}
               </div>
 
-              {/* Direct Manual Shipping Address Form */}
-              <div className="space-y-4 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      First Name *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={shippingAddress.firstName}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, firstName: e.target.value })}
-                      placeholder="First Name"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      Last Name *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={shippingAddress.lastName}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, lastName: e.target.value })}
-                      placeholder="Last Name"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                    />
-                  </div>
-                </div>
+              {addresses.length > 0 && addressFormMode === 'saved' ? (
+                <div className="space-y-4">
+                  <div className="space-y-3">
+                    {addresses.map((addr) => {
+                      const addrId = addr.id || addr._id;
+                      const isSelected = selectedAddressId === addrId;
+                      const typeLabel = (addr.addressType || 'home').toUpperCase();
 
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                    Street Address *
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    value={shippingAddress.street}
-                    onChange={(e) => setShippingAddress({ ...shippingAddress, street: e.target.value })}
-                    placeholder="Flat / House No., Building Name, Street / Locality"
-                    className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                  />
-                </div>
+                      return (
+                        <div
+                          key={addrId}
+                          onClick={() => handleSelectSavedAddress(addr)}
+                          role="radio"
+                          aria-checked={isSelected}
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleSelectSavedAddress(addr);
+                            }
+                          }}
+                          className={`p-4 rounded-[4px] border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'border-[#1A1A1A] bg-[#FAF8F5] ring-1 ring-[#C8A87C]'
+                              : 'border-[#E8E3DE] bg-white hover:border-[#C8A87C]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div className="pt-0.5 shrink-0">
+                                <span
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center transition-colors ${
+                                    isSelected
+                                      ? 'border-[#1A1A1A] bg-[#1A1A1A]'
+                                      : 'border-[#C8A87C] bg-white'
+                                  }`}
+                                >
+                                  {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                </span>
+                              </div>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-xs text-[#1A1A1A]">
+                                    {addr.fullName || addr.name}
+                                  </span>
+                                  <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase tracking-wider bg-[#FAF8F5] border border-[#E8E3DE] text-[#6B6B6B] rounded-xs">
+                                    {typeLabel}
+                                  </span>
+                                  {addr.isDefault && (
+                                    <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase tracking-wider bg-[#C8A87C]/15 border border-[#C8A87C]/40 text-[#8B6D3B] rounded-xs">
+                                      DEFAULT
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-[#6B6B6B] leading-relaxed">
+                                  {addr.street}
+                                  {addr.apartment ? `, ${addr.apartment}` : ''}
+                                  <br />
+                                  {addr.city}, {addr.state} {addr.postalCode}
+                                  {addr.country ? `, ${addr.country}` : ''}
+                                </p>
+                                {addr.phone && (
+                                  <p className="text-[11px] font-mono text-[#1A1A1A]">
+                                    Phone: {addr.phone}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      City *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={shippingAddress.city}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, city: e.target.value })}
-                      placeholder="e.g. Mumbai"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                    />
+                            <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                              {!addr.isDefault && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleSetDefaultAddress(e, addrId)}
+                                  className="px-2 py-1 text-[#8B6D3B] hover:text-[#1A1A1A] hover:bg-[#FAF8F5] border border-transparent hover:border-[#E8E3DE] rounded-xs font-medium transition-colors cursor-pointer"
+                                >
+                                  Set Default
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => handleStartEditAddress(e, addr)}
+                                aria-label="Edit address"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[#6B6B6B] hover:text-[#1A1A1A] hover:bg-[#FAF8F5] border border-transparent hover:border-[#E8E3DE] rounded-xs font-medium transition-colors cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteAddress(e, addrId)}
+                                aria-label="Delete address"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-xs font-medium transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      Postal Code / PIN *
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      value={shippingAddress.postalCode}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, postalCode: e.target.value })}
-                      placeholder="400001"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <button
+                    type="button"
+                    onClick={handleSwitchToNewAddress}
+                    className="w-full py-3 px-4 border border-dashed border-[#C8A87C] bg-[#FAF8F5] hover:bg-[#F3EFE8] text-[#1A1A1A] text-xs font-semibold uppercase tracking-wider rounded-[4px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4 text-[#C8A87C]" />
+                    <span>+ Add New Delivery Address</span>
+                  </button>
+                </div>
+              ) : (
+                /* Manual Shipping Address Form (New or Edit Mode) */
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        First Name *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={shippingAddress.firstName}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, firstName: e.target.value })}
+                        placeholder="First Name"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        Last Name *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={shippingAddress.lastName}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, lastName: e.target.value })}
+                        placeholder="Last Name"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      />
+                    </div>
+                  </div>
+
                   <div>
                     <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      State / Region *
+                      Street Address *
                     </label>
                     <input
                       required
                       type="text"
-                      value={shippingAddress.state}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, state: e.target.value })}
-                      placeholder="Maharashtra"
+                      value={shippingAddress.street}
+                      onChange={(e) => setShippingAddress({ ...shippingAddress, street: e.target.value })}
+                      placeholder="Flat / House No., Building Name, Street / Locality"
                       className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
                     />
                   </div>
+
                   <div>
                     <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
-                      Country
+                      Apartment, Suite, Landmark (Optional)
                     </label>
-                    <select
-                      value={shippingAddress.country}
-                      onChange={(e) => setShippingAddress({ ...shippingAddress, country: e.target.value })}
+                    <input
+                      type="text"
+                      value={shippingAddress.apartment}
+                      onChange={(e) => setShippingAddress({ ...shippingAddress, apartment: e.target.value })}
+                      placeholder="Floor, Wing, or Nearby Landmark"
                       className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
-                    >
-                      <option>India</option>
-                      <option>United States</option>
-                      <option>United Kingdom</option>
-                      <option>United Arab Emirates</option>
-                      <option>Singapore</option>
-                      <option>Australia</option>
-                    </select>
+                    />
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        City *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={shippingAddress.city}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, city: e.target.value })}
+                        placeholder="e.g. Mumbai"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        Postal Code / PIN *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={shippingAddress.postalCode}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, postalCode: e.target.value })}
+                        placeholder="400001"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        State / Region *
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        value={shippingAddress.state}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, state: e.target.value })}
+                        placeholder="Maharashtra"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-1">
+                        Country
+                      </label>
+                      <select
+                        value={shippingAddress.country}
+                        onChange={(e) => setShippingAddress({ ...shippingAddress, country: e.target.value })}
+                        className="w-full px-3.5 py-2.5 bg-[#FAF8F5] border border-[#E8E3DE] rounded-xs focus:outline-none focus:border-[#C8A87C]"
+                      >
+                        <option>India</option>
+                        <option>United States</option>
+                        <option>United Kingdom</option>
+                        <option>United Arab Emirates</option>
+                        <option>Singapore</option>
+                        <option>Australia</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Address Type Selector Pills */}
+                  <div>
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-[#1A1A1A] block mb-2">
+                      Address Type
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        { value: 'home', label: 'Home' },
+                        { value: 'work', label: 'Work' },
+                        { value: 'other', label: 'Other' },
+                      ].map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          onClick={() => setAddressType(option.value)}
+                          className={`px-4 py-1.5 text-xs font-semibold rounded-full border transition-colors cursor-pointer ${
+                            addressType === option.value
+                              ? 'bg-[#1A1A1A] text-white border-[#1A1A1A]'
+                              : 'bg-[#FAF8F5] text-[#6B6B6B] border-[#E8E3DE] hover:border-[#C8A87C] hover:text-[#1A1A1A]'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {addressFormMode === 'new' && (
+                    <label className="flex items-center gap-2 text-xs text-[#6B6B6B] cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={saveInfo}
+                        onChange={(e) => setSaveInfo(e.target.checked)}
+                        className="rounded border-[#E8E3DE] text-[#C8A87C] focus:ring-[#C8A87C]"
+                      />
+                      <span>Save this address for future orders</span>
+                    </label>
+                  )}
+
+                  {addressFormMode === 'edit' && (
+                    <div className="flex flex-wrap items-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveEditedAddress}
+                        disabled={isSavingAddress}
+                        className="px-5 py-2.5 bg-[#1A1A1A] hover:bg-[#C8A87C] text-white hover:text-[#1A1A1A] text-xs font-semibold uppercase tracking-wider rounded-xs transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isSavingAddress ? 'Saving...' : 'Save Address Changes'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelAddressForm}
+                        disabled={isSavingAddress}
+                        className="px-5 py-2.5 bg-white border border-[#E8E3DE] hover:bg-[#FAF8F5] text-[#1A1A1A] text-xs font-semibold uppercase tracking-wider rounded-xs transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Mobile Order Summary: Displayed BEFORE Payment Selection on mobile screens (< lg) */}
